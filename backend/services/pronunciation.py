@@ -32,6 +32,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -56,6 +59,34 @@ def _needs_boundary(ch: str) -> bool:
     return (ch.isalnum() or ch == "_") and not _NO_SPACE_CHAR.match(ch)
 
 
+def _is_mark(ch: str) -> bool:
+    """A combining mark: Arabic harakat and shadda, Indic vowel signs, a
+    decomposed accent. It belongs to the word its base letter is in."""
+    return unicodedata.category(ch).startswith("M")
+
+
+@lru_cache(maxsize=1)
+def _word_class() -> str:
+    """Regex class for a character that continues a word: ``\\w`` or a mark.
+
+    ``\\b`` alone treats a combining mark as a word break, so a key matched
+    inside a longer word whenever a mark followed it: ``كتب`` inside
+    ``كتبَت``, a key ending in a shadda inside its feminine form, ``राम``
+    inside ``रामा``. The mark ranges are read from the Unicode database once.
+    """
+    ranges: list[str] = []
+    start = None
+    for code in range(sys.maxunicode + 2):
+        mark = code <= sys.maxunicode and _is_mark(chr(code))
+        if mark and start is None:
+            start = code
+        elif not mark and start is not None:
+            ranges.append(re.escape(chr(start)) if code - start == 1
+                          else f"{re.escape(chr(start))}-{re.escape(chr(code - 1))}")
+            start = None
+    return "[\\w" + "".join(ranges) + "]"
+
+
 def normalize_lexicon(lexicon: Optional[dict]) -> dict[str, str]:
     """Return a clean ``{key: respelling}`` dict.
 
@@ -76,48 +107,104 @@ def normalize_lexicon(lexicon: Optional[dict]) -> dict[str, str]:
     return out
 
 
-def _boundary_prefix(key: str) -> str:
-    """``\\b`` only if the key starts with a word char (else the boundary would
-    never match — e.g. a key opening with punctuation), and not one of a script
-    written without spaces."""
-    return r"\b" if _needs_boundary(key[:1]) else ""
+def _boundary_prefix(key: str) -> bool:
+    """Whether the key's start must sit at a word start: only when it opens
+    with a word char (a boundary before punctuation would never match), and
+    not one of a script written without spaces."""
+    return _needs_boundary(key[:1])
 
 
-def _boundary_suffix(key: str) -> str:
-    """``\\b`` only if the key ends with a word char of a spaced script."""
-    return r"\b" if _needs_boundary(key[-1:]) else ""
+def _boundary_suffix(key: str) -> bool:
+    """Whether the key's end must sit at a word end: when its last letter is a
+    word char of a spaced script. Marks trailing that letter (a final shadda,
+    a vowel sign) are part of it, so the letter under them decides."""
+    for ch in reversed(key):
+        if not _is_mark(ch):
+            return _needs_boundary(ch)
+    return False
+
+
+def _ordered_keys(lexicon: dict[str, str]) -> list[str]:
+    """Keys longest-first, so an overlapping longer key (``Dr. Smith``) is
+    tried before a shorter one (``Dr``). Equal-length case variants retain
+    the existing last-entry precedence."""
+    return sorted(reversed(lexicon), key=len, reverse=True)
+
+
+def _alternation(keys: list[str], indices) -> re.Pattern:
+    """One regex trying ``keys[i]`` for each ``i`` in ``indices``, in order.
+
+    Each alternative is guarded by its own key's edge characters, which keeps
+    a punctuation-edged key (``Dr.``) matchable while still protecting a
+    letter-edged key (``cat``) from partial hits inside ``category``.
+    Consecutive keys with the same guards share one pair of lookarounds, so
+    the mark ranges are not repeated per key; the order of alternatives, and
+    with it longest-first precedence, is unchanged. Group ``term_<i>`` names
+    the key that matched.
+    """
+    word = _word_class()
+    runs: list[tuple[tuple[bool, bool], list[str]]] = []
+    for i in indices:
+        key = keys[i]
+        guards = (_boundary_prefix(key), _boundary_suffix(key))
+        if not runs or runs[-1][0] != guards:
+            runs.append((guards, []))
+        runs[-1][1].append(f"(?P<term_{i}>{re.escape(key)})")
+    alts = [
+        (f"(?<!{word})" if before else "") + "(?:" + "|".join(terms) + ")"
+        + (f"(?!{word})" if after else "")
+        for (before, after), terms in runs
+    ]
+    # No nested quantifiers — pure literal alternation.
+    return re.compile("(?:" + "|".join(alts) + ")", re.IGNORECASE)
 
 
 def _compile(lexicon: dict[str, str]) -> tuple[Optional[re.Pattern], dict[str, str]]:
-    """Build the single alternation regex + matched-group→respelling lookup.
-
-    Keys are sorted longest-first so an overlapping longer key (``Dr. Smith``)
-    is tried before a shorter one (``Dr``). Each alternative carries its own
-    word-boundary guards based on its own edge characters, which keeps a
-    punctuation-edged key (``Dr.``) matchable while still protecting a
-    letter-edged key (``cat``) from partial hits inside ``category``.
-    """
-    # Equal-length case variants retain the existing last-entry precedence.
-    keys = sorted(reversed(lexicon), key=len, reverse=True)
+    """Build the single alternation regex + matched-group→respelling lookup."""
+    keys = _ordered_keys(lexicon)
     if not keys:
         return None, {}
     # IGNORECASE and casefold have different Unicode equivalence classes:
     # e.g. 'i' matches dotless 'ı', while Straße/STRASSE do not regex-match.
     # Bind each literal to its replacement rather than folding matched text.
     lookup = {f"term_{i}": lexicon[k] for i, k in enumerate(keys)}
-    alts = [f"(?P<term_{i}>{_boundary_prefix(k)}{re.escape(k)}{_boundary_suffix(k)})"
-            for i, k in enumerate(keys)]
-    # No nested quantifiers — pure literal alternation.
-    pattern = re.compile("(?:" + "|".join(alts) + ")", re.IGNORECASE)
-    return pattern, lookup
+    return _alternation(keys, range(len(keys))), lookup
+
+
+# From this many entries on, a text is matched against only the keys it could
+# contain. The alternation tries every key at each word start, so an imported
+# lexicon of a few thousand words cost about half a second per sentence.
+_PREFILTER_MIN_KEYS = 64
+
+
+def _has_case(key: str) -> bool:
+    """Whether ``re.IGNORECASE`` could match ``key`` to text spelled differently."""
+    return any(ch.lower() != ch or ch.upper() != ch for ch in key)
 
 
 def _lexicon_matcher(lexicon: Optional[dict]):
     """``text -> text`` applying ``lexicon`` in one pass, or ``None`` when empty."""
-    pattern, lookup = _compile(normalize_lexicon(lexicon))
-    if pattern is None:
-        return None
-    return lambda text: pattern.sub(lambda m: lookup[m.lastgroup], text)
+    clean = normalize_lexicon(lexicon)
+    if len(clean) < _PREFILTER_MIN_KEYS:
+        pattern, lookup = _compile(clean)
+        if pattern is None:
+            return None
+        return lambda text: pattern.sub(lambda m: lookup[m.lastgroup], text)
+    keys = _ordered_keys(clean)
+    lookup = {f"term_{i}": clean[k] for i, k in enumerate(keys)}
+    # A key without cased letters (Arabic, CJK, digits) matches only its exact
+    # characters, so one absent from the text cannot match and leaving it out
+    # changes nothing. Cased keys stay in: IGNORECASE pairs letters (i with ı,
+    # s with ſ) that no cheap string test reproduces.
+    cased = [_has_case(key) for key in keys]
+
+    def apply(text: str) -> str:
+        live = [i for i, key in enumerate(keys) if cased[i] or key in text]
+        if not live:
+            return text
+        return _alternation(keys, live).sub(lambda m: lookup[m.lastgroup], text)
+
+    return apply
 
 
 def apply_lexicon(text: str, lexicon: Optional[dict]) -> str:
@@ -342,12 +429,30 @@ def _overlay(base: dict[str, str], layer: dict[str, str]) -> None:
     so a voice's ``gif`` must land after a language ``GIF`` — and a key that
     already exists moves to the end rather than keeping its older slot.
     """
+    # Keys of each length, built only when a cased term needs them: IGNORECASE
+    # pairs characters one for one, so a case variant has the same length.
+    by_length: Optional[dict[int, set[str]]] = None
     for term, value in layer.items():
-        # Same equivalence the matcher uses (re.IGNORECASE), not casefold:
-        # ``Straße`` and ``STRASSE`` are distinct words and must both survive.
-        same = re.compile(re.escape(term), re.IGNORECASE)
-        for old in [k for k in base if same.fullmatch(k)]:
-            del base[old]
+        if _has_case(term):
+            if by_length is None:
+                by_length = {}
+                for key in base:
+                    by_length.setdefault(len(key), set()).add(key)
+            bucket = by_length.setdefault(len(term), set())
+            # Same equivalence the matcher uses (re.IGNORECASE), not casefold:
+            # ``Straße`` and ``STRASSE`` are distinct words and must both survive.
+            same = re.compile(re.escape(term), re.IGNORECASE)
+            for old in [k for k in bucket if same.fullmatch(k)]:
+                del base[old]
+                bucket.discard(old)
+            bucket.add(term)
+        else:
+            # Without cased letters only the identical key is a variant. Testing
+            # every key against every term made a voice dictionary of a few
+            # thousand words cost seconds per request.
+            base.pop(term, None)
+            if by_length is not None:
+                by_length.setdefault(len(term), set()).add(term)
         base[term] = value
 
 

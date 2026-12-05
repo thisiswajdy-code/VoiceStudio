@@ -182,3 +182,20 @@ def test_voice_overlay_keeps_distinct_unicode_spellings():
 def test_voice_case_variant_still_replaces_language_entry():
     rows = [_row("GIF", "jif"), _row("gif", "gif-v", profile_id="A")]
     assert entries_for_language(rows, None, "A") == {"gif": "gif-v"}
+
+
+def test_voice_entries_without_case_replace_only_their_own_spelling():
+    """Arabic has no case, so a voice entry displaces the identical term only
+    and lands last; a cased entry still displaces its case variants."""
+    from services.pronunciation import apply_lexicon, entries_for_language
+
+    def row(term, replacement, profile_id=""):
+        return {"term": term, "replacement": replacement, "type": "respelling",
+                "language": "*", "enabled": 1, "profile_id": profile_id}
+
+    rows = [row("قهوة", "global"), row("بيت", "kept"), row("GIF", "global"),
+            row("قهوة", "voice", "A"), row("gif", "voice", "A"), row("سوق", "new", "A")]
+    merged = entries_for_language(rows, "ar", "A")
+    assert merged == {"بيت": "kept", "قهوة": "voice", "gif": "voice", "سوق": "new"}
+    assert list(merged) == ["بيت", "قهوة", "gif", "سوق"]
+    assert apply_lexicon("قهوة GIF بيت", merged) == "voice voice kept"

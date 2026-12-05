@@ -85,6 +85,37 @@ curl http://127.0.0.1:3900/elevenlabs/v1/text-to-speech/default?output_format=pc
 
 Generated audio carries VoiceStudio's AI watermark, as on every other route.
 
+## Bringing a voice over from ElevenLabs
+
+`scripts/import_elevenlabs_voice.py` saves one of your ElevenLabs voices as a
+voice in the VoiceStudio running on your machine. It is the one place that
+talks to ElevenLabs, and only when you run it: your key is read from
+`ELEVENLABS_API_KEY`, sent to `api.elevenlabs.io` and nowhere else, and never
+stored.
+
+```bash
+export ELEVENLABS_API_KEY=...
+python scripts/import_elevenlabs_voice.py <voice-id> --consent speaker_permission
+```
+
+- **Reference clip.** VoiceStudio clones from one clip. By default the script
+  has the ElevenLabs voice speak a fifteen-second line (about 90 characters of
+  your quota), so the clone matches the voice as you hear it there and its
+  transcript is exact. `--reference sample --sample N` uses one of the
+  recordings the voice was made from instead (`--list-samples` shows them);
+  VoiceStudio transcribes it when the voice is saved. `--text` and `--model`
+  change the spoken line and the ElevenLabs model.
+- **Consent.** `--consent own_voice` or `--consent speaker_permission` is
+  required and is recorded on the voice, as the app does when you clone one.
+  Clone only your own voice or one whose speaker agreed.
+- **Pronunciation.** `--lexicon words.pls` loads a Palestinian Arabic
+  transliteration lexicon as that voice's own
+  [pronunciation dictionary](expressive-speech.md), replacing the entries the
+  voice had. `--profile-id <id> --lexicon words.pls` does only that, for a voice
+  already in VoiceStudio.
+- **Where.** `--url` points at a backend other than `http://127.0.0.1:3900`;
+  set `OMNIVOICE_API_KEY` when that backend needs its key.
+
 ## Authentication
 
 Requests from the same machine need no key. Remote requests need the backend's

@@ -9,6 +9,10 @@ training, fine-tuning, and evaluating VoiceStudio.
 | Fine-tuning | [run_finetune.sh](run_finetune.sh) | Fine-tune from a pretrained checkpoint using your own JSONL data |
 | Evaluation | [run_eval.sh](run_eval.sh) | Evaluate WER, speaker similarity, and UTMOS on standard test sets |
 
+To talk to a VoiceStudio voice in your browser, run
+[agentic/voice_chat.py](agentic/voice_chat.py); see
+[docs/agentic-voice.md](../docs/agentic-voice.md#try-it-in-a-browser).
+
 Training and data preparation need the `train` extra (WebDataset):
 
 ```bash

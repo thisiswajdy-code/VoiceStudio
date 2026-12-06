@@ -90,6 +90,34 @@ Contract tests pin this surface in CI: `tests/test_agentic_provider_contract.py`
 (the pipecat/LiveKit request shape) and `tests/test_openai_sdk_contract.py`
 (drives every route through the official `openai` SDK).
 
+## Try it in a browser
+
+[`examples/agentic/voice_chat.py`](../examples/agentic/voice_chat.py) is a
+small page you can talk to: it sends what you say to
+`/v1/audio/transcriptions`, hands the text to a language model, and plays the
+answer from `/v1/audio/speech` sentence by sentence in the voice you pick.
+It needs only Python.
+
+```bash
+python examples/agentic/voice_chat.py --voice <voice id or name> --language en
+```
+
+Then open `http://127.0.0.1:3901` and press the microphone. The page stops
+recording when you pause (or when you press the button, with "Send when I
+pause" off), and pressing the button while it speaks interrupts it. `--system`
+describes the assistant and `--greeting` gives it a first line.
+
+The answers come from the model you choose. Listening and speaking stay on
+your machine either way.
+
+| Flag | Model | Leaves the machine |
+|---|---|---|
+| `--llm local` (default) | A local server in the OpenAI chat format: Ollama at `http://127.0.0.1:11434/v1`, or `--llm-url` for LM Studio or llama.cpp. `--llm-model` picks the model; without it the server's first one is used. | Nothing |
+| `--llm claude` | Claude through the Anthropic SDK (`pip install anthropic`, then `ant auth login` or `ANTHROPIC_API_KEY`). `--llm-model` changes the model. | The conversation as text |
+
+The page is served to this machine only, and it refuses requests from other
+websites. It is a starting point for your own agent, not a hardened service.
+
 ## pipecat (recommended)
 
 [pipecat](https://github.com/pipecat-ai/pipecat) (BSD-2) runs as a Python

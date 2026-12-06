@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talk to VoiceStudio</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1c1b19; --muted: #6d6a64; --line: #e3e0d9;
+    --accent: #1f6f5c; --accent-ink: #ffffff; --mine: #e8f1ee; --warn: #b3382c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151614; --panel: #1e201d; --ink: #ecebe6; --muted: #9a978f; --line: #30332f;
+      --accent: #58b79f; --accent-ink: #0d1c18; --mine: #24332f; --warn: #ef8a7d;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+  }
+  main { width: min(680px, 100%); flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 20px 16px 16px; }
+  header h1 { margin: 0; font-size: 1.15rem; font-weight: 650; letter-spacing: -0.01em; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 0.875rem; }
+  #log { flex: 1; min-height: 0; overflow-y: auto; margin: 16px 0; display: flex; flex-direction: column; gap: 10px; }
+  #log:empty::before {
+    content: "Press the button and say something."; margin: auto; color: var(--muted);
+  }
+  .turn {
+    max-width: 85%; padding: 9px 13px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere;
+    background: var(--panel); border: 1px solid var(--line); align-self: flex-start;
+  }
+  .turn.mine { background: var(--mine); border-color: transparent; align-self: flex-end; }
+  #controls { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  #talk {
+    --level: 0;
+    width: 84px; height: 84px; border-radius: 50%; border: 0; cursor: pointer;
+    background: var(--accent); color: var(--accent-ink);
+    box-shadow: 0 0 0 calc(var(--level) * 22px) color-mix(in srgb, var(--accent) 22%, transparent);
+    transition: box-shadow 80ms linear, opacity 150ms;
+  }
+  #talk svg { width: 34px; height: 34px; }
+  #talk[data-phase="thinking"] { opacity: 0.65; }
+  #talk:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  #status { min-height: 1.5em; margin: 0; color: var(--muted); font-size: 0.9rem; text-align: center; }
+  #status.error { color: var(--warn); }
+  #row { display: flex; gap: 14px; align-items: center; font-size: 0.875rem; color: var(--muted); }
+  #end { background: none; border: 0; color: var(--muted); font: inherit; text-decoration: underline; cursor: pointer; padding: 0; }
+  #end[hidden] { display: none; }
+  form { display: flex; gap: 8px; width: 100%; margin-top: 6px; }
+  form input {
+    flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--ink); font: inherit;
+  }
+  form button { padding: 0 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Talk to VoiceStudio</h1>
+    <p id="about">&nbsp;</p>
+  </header>
+  <div id="log" aria-live="polite"></div>
+  <div id="controls">
+    <button id="talk" type="button" data-phase="idle" aria-label="Start talking">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>
+      </svg>
+    </button>
+    <p id="status" role="status"></p>
+    <div id="row">
+      <label><input id="auto" type="checkbox" checked> Send when I pause</label>
+      <button id="end" type="button" hidden>End conversation</button>
+    </div>
+    <form id="typed">
+      <input id="text" dir="auto" autocomplete="off" placeholder="Or type a message" aria-label="Type a message">
+      <button type="submit">Send</button>
+    </form>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const talk = $("talk"), statusLine = $("status"), log = $("log");
+
+// Listening: what counts as speech, and when a pause means "your turn".
+const START_CHUNKS = 2;      // loud chunks in a row before a turn begins
+const PAUSE_MS = 900;        // quiet after speech that ends the turn
+const MIN_SPEECH_MS = 250;   // shorter than this is a click or a cough
+const MAX_TURN_MS = 30000;
+const PREROLL_CHUNKS = 8;    // audio kept from just before speech was noticed
+const MIN_SENTENCE = 12;     // shorter pieces wait for the next sentence
+
+const LABELS = {
+  idle: ["", "Start talking"],
+  listening: ["Listening…", "Send what I said"],
+  thinking: ["Thinking…", "Interrupt"],
+  speaking: ["Speaking… press to interrupt", "Interrupt"],
+};
+
+let ctx = null, mic = null, phase = "idle", turnId = 0, stopper = null, speaker = null;
+let chunks = [], preroll = [], loud = 0, quietMs = 0, speechMs = 0, turnMs = 0, hearing = false, floor = 0.005;
+const messages = [];
+let greeting = "";
+
+function setPhase(next, note) {
+  phase = next;
+  talk.dataset.phase = next;
+  talk.setAttribute("aria-label", LABELS[next][1]);
+  talk.style.setProperty("--level", 0);
+  $("end").hidden = next === "idle";
+  if (note !== false) {
+    statusLine.classList.remove("error");
+    statusLine.textContent = note ?? LABELS[next][0];
+  }
+}
+
+function fail(message) {
+  stopEverything();
+  setPhase("idle", false);
+  statusLine.classList.add("error");
+  statusLine.textContent = message;
+}
+
+function bubble(text, mine) {
+  const el = document.createElement("div");
+  el.className = mine ? "turn mine" : "turn";
+  el.dir = "auto";
+  el.textContent = text;
+  log.append(el);
+  log.scrollTop = log.scrollHeight;
+  return el;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    let message = `The example server answered ${response.status}.`;
+    try { message = (await response.json()).error || message; } catch {}
+    throw new Error(message);
+  }
+  return response;
+}
+
+// ── Microphone ────────────────────────────────────────────────────────────
+
+const WORKLET = `
+class Tap extends AudioWorkletProcessor {
+  constructor() { super(); this.buffer = new Float32Array(2048); this.filled = 0; }
+  process(inputs) {
+    const input = inputs[0][0];
+    if (input) {
+      for (let i = 0; i < input.length; i++) {
+        this.buffer[this.filled++] = input[i];
+        if (this.filled === this.buffer.length) {
+          this.port.postMessage(this.buffer.slice());
+          this.filled = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("tap", Tap);`;
+
+async function openAudio() {
+  if (!ctx) ctx = new AudioContext();
+  if (ctx.state === "suspended") await ctx.resume();
+}
+
+async function openMic() {
+  await openAudio();
+  if (mic) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("This browser gives the page no microphone. Open it at http://127.0.0.1 or type instead.");
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+  await ctx.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+  const tap = new AudioWorkletNode(ctx, "tap", { numberOfOutputs: 0 });
+  tap.port.onmessage = (event) => heard(event.data);
+  ctx.createMediaStreamSource(stream).connect(tap);
+  mic = stream;
+}
+
+function resetTurn() {
+  chunks = []; preroll = []; loud = 0; quietMs = 0; speechMs = 0; turnMs = 0; hearing = false;
+}
+
+function heard(chunk) {
+  if (phase !== "listening") return;
+  let sum = 0;
+  for (let i = 0; i < chunk.length; i++) sum += chunk[i] * chunk[i];
+  const level = Math.sqrt(sum / chunk.length);
+  const ms = (chunk.length / ctx.sampleRate) * 1000;
+  const isLoud = level > Math.max(0.012, floor * 3);
+  talk.style.setProperty("--level", Math.min(1, level * 8).toFixed(2));
+
+  if (!$("auto").checked) {           // you press the button when you finish
+    chunks.push(chunk);
+    turnMs += ms;
+    if (isLoud) speechMs += ms;
+    if (turnMs >= MAX_TURN_MS) finishTurn();
+    return;
+  }
+  if (!hearing) {
+    if (!isLoud) floor = floor * 0.95 + level * 0.05;
+    preroll.push(chunk);
+    if (preroll.length > PREROLL_CHUNKS) preroll.shift();
+    loud = isLoud ? loud + 1 : 0;
+    if (loud >= START_CHUNKS) {
+      hearing = true;
+      chunks = preroll; preroll = [];
+      speechMs = loud * ms; turnMs = chunks.length * ms; quietMs = 0;
+    }
+    return;
+  }
+  chunks.push(chunk);
+  turnMs += ms;
+  if (isLoud) { speechMs += ms; quietMs = 0; } else { quietMs += ms; }
+  if (quietMs >= PAUSE_MS || turnMs >= MAX_TURN_MS) finishTurn();
+}
+
+function wav(parts, rate) {
+  const samples = parts.reduce((n, part) => n + part.length, 0);
+  const view = new DataView(new ArrayBuffer(44 + samples * 2));
+  const ascii = (at, text) => [...text].forEach((ch, i) => view.setUint8(at + i, ch.charCodeAt(0)));
+  ascii(0, "RIFF"); view.setUint32(4, 36 + samples * 2, true); ascii(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  ascii(36, "data"); view.setUint32(40, samples * 2, true);
+  let at = 44;
+  for (const part of parts) {
+    for (let i = 0; i < part.length; i++, at += 2) {
+      const s = Math.max(-1, Math.min(1, part[i]));
+      view.setInt16(at, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+  }
+  return view.buffer;
+}
+
+function listen() {
+  resetTurn();
+  setPhase("listening");
+}
+
+async function finishTurn() {
+  const spoken = chunks, enough = speechMs >= MIN_SPEECH_MS;
+  resetTurn();
+  if (!enough) return;                 // nothing said yet: keep listening
+  const mine = ++turnId;
+  setPhase("thinking", "Writing down what you said…");
+  try {
+    const response = await api("/api/listen", {
+      method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav(spoken, ctx.sampleRate),
+    });
+    const { text } = await response.json();
+    if (mine !== turnId) return;
+    if (!text) return listen();        // noise, not words
+    await answer(text);
+  } catch (error) {
+    if (mine === turnId) fail(error.message);
+  }
+}
+
+// ── Answering ─────────────────────────────────────────────────────────────
+
+// Speaks sentences in order, asking for the next one while the last is playing.
+class Speaker {
+  constructor(signal) {
+    this.signal = signal; this.fetched = Promise.resolve(); this.played = Promise.resolve();
+    this.source = null; this.stopped = false; this.error = null;
+  }
+  say(text) {
+    const audio = this.fetched = this.fetched.then(() => this.fetch(text));
+    this.played = this.played.then(async () => {
+      const buffer = await audio;
+      if (buffer && !this.stopped) await this.play(buffer);
+    });
+  }
+  async fetch(text) {
+    if (this.stopped || this.error) return null;
+    try {
+      const response = await api("/api/speak", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }), signal: this.signal,
+      });
+      return await ctx.decodeAudioData(await response.arrayBuffer());
+    } catch (error) {
+      if (!this.stopped) this.error = error;
+      return null;
+    }
+  }
+  play(buffer) {
+    return new Promise((done) => {
+      if (phase === "thinking") setPhase("speaking");
+      const source = this.source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.onended = done;
+      source.start();
+    });
+  }
+  stop() {
+    this.stopped = true;
+    try { this.source?.stop(); } catch {}
+  }
+}
+
+// Cuts finished sentences off the front of `text`; returns [sentences, rest].
+function sentences(text) {
+  const out = [];
+  const boundary = /[.!?؟…]+["'”’»)]*\s+|\n+/g;
+  let from = 0, match;
+  while ((match = boundary.exec(text))) {
+    const end = match.index + match[0].length;
+    if (text.slice(from, end).trim().length >= MIN_SENTENCE) {
+      out.push(text.slice(from, end).trim());
+      from = end;
+    }
+  }
+  return [out, text.slice(from)];
+}
+
+async function answer(text) {
+  const mine = ++turnId;
+  await openAudio();
+  bubble(text, true);
+  messages.push({ role: "user", content: text });
+  setPhase("thinking");
+  stopper = new AbortController();
+  const voice = speaker = new Speaker(stopper.signal);
+  const el = bubble("", false);
+  let reply = "", pending = "";
+  try {
+    const response = await api("/api/reply", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages }), signal: stopper.signal,
+    });
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let line = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      line += value;
+      let cut;
+      while ((cut = line.indexOf("\n")) >= 0) {
+        const event = JSON.parse(line.slice(0, cut));
+        line = line.slice(cut + 1);
+        if (event.error) throw new Error(event.error);
+        if (!event.text) continue;
+        reply += event.text;
+        el.textContent = reply;
+        log.scrollTop = log.scrollHeight;
+        const [ready, rest] = sentences(pending + event.text);
+        pending = rest;
+        ready.forEach((sentence) => voice.say(sentence));
+      }
+    }
+    if (pending.trim()) voice.say(pending.trim());
+    if (!reply.trim()) throw new Error("The model answered with nothing.");
+    messages.push({ role: "assistant", content: reply });
+    await voice.played;
+    if (voice.error) throw voice.error;
+    if (mine === turnId) mic ? listen() : setPhase("idle");
+  } catch (error) {
+    if (!reply.trim()) el.remove();
+    else if (messages.at(-1)?.role === "user") messages.push({ role: "assistant", content: reply });
+    if (mine === turnId && error.name !== "AbortError") fail(error.message);
+  }
+}
+
+function stopEverything() {
+  turnId++;
+  stopper?.abort();
+  speaker?.stop();
+  resetTurn();
+}
+
+// ── Controls ──────────────────────────────────────────────────────────────
+
+talk.addEventListener("click", async () => {
+  if (phase === "listening") {
+    if (chunks.length) finishTurn();
+    return;
+  }
+  if (phase === "thinking" || phase === "speaking") {
+    stopEverything();
+    if (mic) return listen();
+  }
+  try {
+    setPhase("idle", "Waiting for the microphone…");
+    await openMic();
+  } catch (error) {
+    return fail(error.name === "NotAllowedError"
+      ? "The browser did not allow the microphone. Allow it for this page, or type instead."
+      : error.message);
+  }
+  if (greeting && !log.childElementCount) {
+    const mine = ++turnId;
+    bubble(greeting, false);
+    setPhase("thinking", "");
+    stopper = new AbortController();
+    const voice = speaker = new Speaker(stopper.signal);
+    voice.say(greeting);
+    await voice.played;
+    if (mine !== turnId) return;
+    if (voice.error) return fail(voice.error.message);
+  }
+  listen();
+});
+
+$("end").addEventListener("click", () => {
+  stopEverything();
+  setPhase("idle");
+});
+
+$("typed").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = "";
+  stopEverything();
+  answer(text);
+});
+
+api("/api/config").then((response) => response.json()).then((config) => {
+  greeting = config.greeting || "";
+  $("about").textContent =
+    `Voice: ${config.voice} · Answers: ${config.llm}` + (config.language ? ` · Language: ${config.language}` : "");
+}).catch((error) => fail(error.message));
+</script>
+</body>
+</html>

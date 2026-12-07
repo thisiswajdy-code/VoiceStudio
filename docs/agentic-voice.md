@@ -107,6 +107,13 @@ recording when you pause (or when you press the button, with "Send when I
 pause" off), and pressing the button while it speaks interrupts it. `--system`
 describes the assistant and `--greeting` gives it a first line.
 
+The answer is spoken sentence by sentence, so it starts before the model has
+finished writing. Where speech takes longer to make than to play (OmniVoice on
+a laptop without a fast GPU), that would leave a silence at every full stop, so
+the page notices and speaks each answer in one piece instead: a longer wait
+first, then no silences. `--tts-steps 8` halves OmniVoice's work per clip (the
+app default is 16) at a small cost in quality.
+
 The answers come from the model you choose. Listening and speaking stay on
 your machine either way.
 

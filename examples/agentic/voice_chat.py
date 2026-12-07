@@ -85,10 +85,10 @@ class VoiceStudio:
     """The two VoiceStudio calls the page needs: listen and speak."""
 
     def __init__(self, base: str, key: str = "", *, voice: str = "default",
-                 language: str = "", tts_model: str = "tts-1"):
+                 language: str = "", tts_model: str = "tts-1", steps: int = 0):
         self._base = base.rstrip("/") + "/v1"
         self._headers = {"Authorization": f"Bearer {key}"} if key else {}
-        self.voice, self.language, self.tts_model = voice, language, tts_model
+        self.voice, self.language, self.tts_model, self.steps = voice, language, tts_model, steps
 
     def listen(self, wav: bytes) -> str:
         fields = {"response_format": "json"}
@@ -107,6 +107,8 @@ class VoiceStudio:
         payload = {"model": self.tts_model, "input": text, "voice": self.voice, "response_format": "wav"}
         if self.language:
             payload["language"] = self.language
+        if self.steps:
+            payload["num_step"] = self.steps
         with _open(self._base + "/audio/speech", data=json.dumps(payload).encode("utf-8"),
                    headers={**self._headers, "Content-Type": "application/json"}) as response:
             return response.read()
@@ -314,6 +316,9 @@ def main(argv=None) -> int:
     parser.add_argument("--greeting", default="", help="a line the assistant says first")
     parser.add_argument("--tts-model", default="tts-1",
                         help="VoiceStudio engine id (default: tts-1, the engine active in VoiceStudio)")
+    parser.add_argument("--tts-steps", type=int, default=0, metavar="N",
+                        help="synthesis steps for engines that take them, such as OmniVoice: fewer is "
+                             "faster and a little rougher (default: the engine's own, 16 for OmniVoice)")
     parser.add_argument("--url", default=VOICESTUDIO_URL, help=f"VoiceStudio backend (default: {VOICESTUDIO_URL})")
     parser.add_argument("--port", type=int, default=PORT, help=f"port for the page (default: {PORT})")
     args = parser.parse_args(argv)
@@ -324,7 +329,7 @@ def main(argv=None) -> int:
         else:
             llm, llm_name = local_llm(args.llm_url, args.llm_model, os.environ.get("LLM_API_KEY", ""))
         studio = VoiceStudio(args.url, os.environ.get("OMNIVOICE_API_KEY", ""), voice=args.voice,
-                             language=args.language, tts_model=args.tts_model)
+                             language=args.language, tts_model=args.tts_model, steps=args.tts_steps)
         app = App(studio, llm, llm_name, system=system.strip() or SYSTEM_PROMPT, greeting=args.greeting)
         try:
             server = serve(app, args.port)

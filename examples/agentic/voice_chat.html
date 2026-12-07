@@ -274,27 +274,44 @@ async function finishTurn() {
 
 // ── Answering ─────────────────────────────────────────────────────────────
 
-// Speaks sentences in order, asking for the next one while the last is playing.
+// Whether this machine makes speech more slowly than it plays. Sentence by
+// sentence is quickest to start, but then every sentence after the first is
+// late and the answer has a silence at each full stop. When that happens the
+// answer is spoken in one piece instead: one wait, then no silences.
+let slow = false;
+
 class Speaker {
   constructor(signal) {
-    this.signal = signal; this.fetched = Promise.resolve(); this.played = Promise.resolve();
-    this.source = null; this.stopped = false; this.error = null;
+    this.signal = signal; this.queue = []; this.closed = false; this.busy = false;
+    this.played = Promise.resolve(); this.source = null; this.stopped = false; this.error = null;
+    this.done = new Promise((resolve) => { this.finish = resolve; });
   }
-  say(text) {
-    const audio = this.fetched = this.fetched.then(() => this.fetch(text));
-    this.played = this.played.then(async () => {
-      const buffer = await audio;
-      if (buffer && !this.stopped) await this.play(buffer);
-    });
+  say(text) { this.queue.push(text); this.pump(); }
+  end() { this.closed = true; this.pump(); }      // the answer is complete
+  async pump() {
+    if (this.busy) return;
+    this.busy = true;
+    while (this.queue.length && !this.stopped && !this.error) {
+      if (slow && !this.closed) break;            // wait for the rest of the answer
+      const text = slow ? this.queue.splice(0).join(" ") : this.queue.shift();
+      const buffer = await this.fetch(text);
+      if (buffer) this.played = this.played.then(() => (this.stopped ? null : this.play(buffer)));
+    }
+    this.busy = false;
+    if (this.closed && (!this.queue.length || this.stopped || this.error)) this.played.then(this.finish);
   }
   async fetch(text) {
-    if (this.stopped || this.error) return null;
     try {
+      const started = performance.now();
       const response = await api("/api/speak", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }), signal: this.signal,
       });
-      return await ctx.decodeAudioData(await response.arrayBuffer());
+      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      const took = (performance.now() - started) / 1000;
+      if (took > buffer.duration) slow = true;
+      else if (took < buffer.duration / 2) slow = false;
+      return buffer;
     } catch (error) {
       if (!this.stopped) this.error = error;
       return null;
@@ -313,6 +330,7 @@ class Speaker {
   stop() {
     this.stopped = true;
     try { this.source?.stop(); } catch {}
+    this.finish();
   }
 }
 
@@ -369,7 +387,9 @@ async function answer(text) {
     if (pending.trim()) voice.say(pending.trim());
     if (!reply.trim()) throw new Error("The model answered with nothing.");
     messages.push({ role: "assistant", content: reply });
-    await voice.played;
+    if (mine === turnId && phase === "thinking") setPhase("thinking", "Getting the voice ready…");
+    voice.end();
+    await voice.done;
     if (voice.error) throw voice.error;
     if (mine === turnId) mic ? listen() : setPhase("idle");
   } catch (error) {
@@ -412,7 +432,8 @@ talk.addEventListener("click", async () => {
     stopper = new AbortController();
     const voice = speaker = new Speaker(stopper.signal);
     voice.say(greeting);
-    await voice.played;
+    voice.end();
+    await voice.done;
     if (mine !== turnId) return;
     if (voice.error) return fail(voice.error.message);
   }

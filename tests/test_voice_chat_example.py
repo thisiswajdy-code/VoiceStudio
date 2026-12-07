@@ -242,3 +242,10 @@ def test_a_hosted_model_service_gets_its_key(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_fewer_synthesis_steps_are_passed_on_when_asked(chat):
+    request, calls, _, _, app = chat
+    app.studio.steps = 8
+    assert request("POST", "/api/speak", json.dumps({"text": "hi"}))[0] == 200
+    assert json.loads(calls[0][2])["num_step"] == 8  # left out by default: not every engine takes it

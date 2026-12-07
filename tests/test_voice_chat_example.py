@@ -144,7 +144,7 @@ def test_a_voicestudio_refusal_is_passed_on_in_its_own_words(chat):
 
 @pytest.mark.parametrize("headers", [
     {"Origin": "https://example.com"},        # another website's page
-    {"Host": "attacker.example:3901"},        # a host name pointed at this machine
+    {"Host": "attacker.example:3980"},        # a host name pointed at this machine
 ])
 def test_other_websites_cannot_use_the_server(chat, headers):
     request, calls, asked, *_ = chat
@@ -194,3 +194,25 @@ def test_a_missing_backend_is_named(chat):
     app.studio = voice_chat.VoiceStudio("http://127.0.0.1:9", voice="Lin")
     status, body = request("POST", "/api/listen", b"RIFF")
     assert status == 502 and "Could not reach 127.0.0.1:9" in json.loads(body)["error"]
+
+
+def test_a_taken_port_says_which_port_and_what_to_do(capsys):
+    holder = _serve(BaseHTTPRequestHandler)
+    try:
+        taken = holder.server_address[1]
+        assert voice_chat.main(["--llm-url", "http://127.0.0.1:9", "--llm-model", "any", "--port", str(taken)]) == 1
+        assert f"Port {taken} cannot be used" in capsys.readouterr().err
+    finally:
+        holder.shutdown()
+        holder.server_close()
+
+
+def test_the_default_port_is_not_one_voicestudio_listens_on():
+    import re
+
+    with open(os.path.join(ROOT, "config", "app.json"), encoding="utf-8") as handle:
+        taken = set(json.load(handle)["ports"].values())
+    with open(os.path.join(ROOT, "backend", "services", "telephony", "gateway.py"), encoding="utf-8") as handle:
+        taken.add(int(re.search(r"^_DEFAULT_PORT = (\d+)", handle.read(), re.M).group(1)))
+    assert {3901, 3950} <= taken  # the interface and the call gateway, both real collisions
+    assert voice_chat.PORT not in taken

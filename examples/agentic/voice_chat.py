@@ -8,7 +8,7 @@ Run VoiceStudio first (default http://localhost:3900), then:
 
     python examples/agentic/voice_chat.py --voice <voice id or name>
 
-and open http://127.0.0.1:3901. Listening and speaking stay on this machine.
+and open http://127.0.0.1:3980. Listening and speaking stay on this machine.
 The model that writes the answers is your choice:
 
     --llm local    a model server on this machine that speaks the OpenAI chat
@@ -36,6 +36,7 @@ from typing import Callable, Iterator
 PAGE = Path(__file__).with_name("voice_chat.html")
 VOICESTUDIO_URL = os.environ.get("OMNIVOICE_API_URL", "http://localhost:3900")
 LOCAL_LLM_URL = "http://127.0.0.1:11434/v1"  # Ollama
+PORT = 3980  # clear of the ports VoiceStudio itself listens on (3900 to 3902, 3950)
 CLAUDE_MODEL = "claude-opus-5-5"
 MAX_BODY = 32 * 1024 * 1024  # one spoken turn is a few hundred kilobytes
 SYSTEM_PROMPT = (
@@ -284,7 +285,7 @@ def make_handler(app: App):
     return Handler
 
 
-def serve(app: App, port: int = 3901) -> ThreadingHTTPServer:
+def serve(app: App, port: int = PORT) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
     server.daemon_threads = True
     return server
@@ -310,7 +311,7 @@ def main(argv=None) -> int:
     parser.add_argument("--tts-model", default="tts-1",
                         help="VoiceStudio engine id (default: tts-1, the engine active in VoiceStudio)")
     parser.add_argument("--url", default=VOICESTUDIO_URL, help=f"VoiceStudio backend (default: {VOICESTUDIO_URL})")
-    parser.add_argument("--port", type=int, default=3901, help="port for the page (default: 3901)")
+    parser.add_argument("--port", type=int, default=PORT, help=f"port for the page (default: {PORT})")
     args = parser.parse_args(argv)
     try:
         system = args.system_file.read_text(encoding="utf-8") if args.system_file else args.system
@@ -321,7 +322,11 @@ def main(argv=None) -> int:
         studio = VoiceStudio(args.url, os.environ.get("OMNIVOICE_API_KEY", ""), voice=args.voice,
                              language=args.language, tts_model=args.tts_model)
         app = App(studio, llm, llm_name, system=system.strip() or SYSTEM_PROMPT, greeting=args.greeting)
-        server = serve(app, args.port)
+        try:
+            server = serve(app, args.port)
+        except OSError as exc:
+            raise ChatError(f"Port {args.port} cannot be used ({exc.strerror or exc}). "
+                            "Pick another with --port.") from None
     except (ChatError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

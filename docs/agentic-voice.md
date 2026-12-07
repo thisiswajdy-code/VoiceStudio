@@ -102,7 +102,7 @@ It needs only Python.
 python examples/agentic/voice_chat.py --voice <voice id or name> --language en
 ```
 
-Then open `http://127.0.0.1:3901` and press the microphone. The page stops
+Then open `http://127.0.0.1:3980` and press the microphone. The page stops
 recording when you pause (or when you press the button, with "Send when I
 pause" off), and pressing the button while it speaks interrupts it. `--system`
 describes the assistant and `--greeting` gives it a first line.

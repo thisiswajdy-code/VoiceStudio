@@ -113,6 +113,7 @@ your machine either way.
 | Flag | Model | Leaves the machine |
 |---|---|---|
 | `--llm local` (default) | A local server in the OpenAI chat format: Ollama at `http://127.0.0.1:11434/v1`, or `--llm-url` for LM Studio or llama.cpp. `--llm-model` picks the model; without it the server's first one is used. | Nothing |
+| `--llm-url <address>` with `LLM_API_KEY` set | Any other service in the OpenAI chat format, for example `--llm-url https://api.openai.com/v1 --llm-model <model>`. Name the model: a hosted service lists many. | The conversation as text |
 | `--llm claude` | Claude through the Anthropic SDK (`pip install anthropic`, then `ant auth login` or `ANTHROPIC_API_KEY`). `--llm-model` changes the model. | The conversation as text |
 
 The page is served to this machine only, and it refuses requests from other

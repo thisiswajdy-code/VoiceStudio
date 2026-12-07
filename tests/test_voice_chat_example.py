@@ -216,3 +216,29 @@ def test_the_default_port_is_not_one_voicestudio_listens_on():
         taken.add(int(re.search(r"^_DEFAULT_PORT = (\d+)", handle.read(), re.M).group(1)))
     assert {3901, 3950} <= taken  # the interface and the call gateway, both real collisions
     assert voice_chat.PORT not in taken
+
+
+def test_a_hosted_model_service_gets_its_key(monkeypatch):
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            seen.append((self.headers.get("Authorization"),
+                         json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]))
+            out = b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\ndata: [DONE]\n\n'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    server = _serve(Handler)
+    try:
+        llm, _ = voice_chat.local_llm(f"http://127.0.0.1:{server.server_address[1]}/v1", "big-model", "the-key")
+        assert "".join(llm([{"role": "user", "content": "hi"}])) == "ok"
+        assert seen == [("Bearer the-key", "big-model")]  # the named model, without listing the service's models
+    finally:
+        server.shutdown()
+        server.server_close()

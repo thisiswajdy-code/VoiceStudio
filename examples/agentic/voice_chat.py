@@ -13,6 +13,9 @@ The model that writes the answers is your choice:
 
     --llm local    a model server on this machine that speaks the OpenAI chat
                    format: Ollama (the default address), LM Studio, llama.cpp.
+                   --llm-url takes any other address in that format, such as
+                   a hosted API, with its key in LLM_API_KEY; what you say,
+                   as text, is then sent there.
     --llm claude   Claude, through the Anthropic SDK (`pip install anthropic`).
                    What you say, as text, is then sent to Anthropic.
 
@@ -295,7 +298,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__.split("\n\n")[0],
         epilog="OMNIVOICE_API_URL and OMNIVOICE_API_KEY point at a VoiceStudio on another "
-               "machine. --llm claude reads Anthropic credentials from the environment.")
+               "machine. LLM_API_KEY is sent to --llm-url when set. --llm claude reads "
+               "Anthropic credentials from the environment.")
     parser.add_argument("--voice", default=os.environ.get("OMNIVOICE_VOICE", "default"),
                         help="voice id or name, from GET /v1/audio/voices (default: the engine's own voice)")
     parser.add_argument("--language", default="", help="language you will speak, e.g. ar or en (default: detect)")
